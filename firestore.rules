@@ -1,0 +1,207 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Security Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidBand(val) {
+      return (val is int || val is float) && val >= 0 && val <= 9;
+    }
+
+    function isValidTargetBand(val) {
+      return (val is int || val is float) && val >= 4 && val <= 9;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'targetBand',
+          'scoreL',
+          'scoreR',
+          'scoreW',
+          'scoreS',
+          'cefrLevel',
+          'knownVocab',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'targetBand',
+          'scoreL',
+          'scoreR',
+          'scoreW',
+          'scoreS',
+          'cefrLevel',
+          'knownVocab',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && isValidTargetBand(data.targetBand)
+        && isValidBand(data.scoreL)
+        && isValidBand(data.scoreR)
+        && isValidBand(data.scoreW)
+        && isValidBand(data.scoreS)
+        && data.cefrLevel is string
+        && data.cefrLevel.size() <= 16
+        && data.cefrLevel in ['Unassessed', 'Below A1', 'A1', 'A2', 'B1', 'B2', 'C1']
+        && data.knownVocab is list
+        && data.knownVocab.size() <= 50
+        && (data.knownVocab.size() == 0 || data.knownVocab[0] is int)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvaluationLog(data, userId) {
+      return data.keys().hasAll(['uid', 'mode', 'wordCount', 'feedbackPreview', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'mode', 'wordCount', 'feedbackPreview', 'createdAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.mode is string
+        && data.mode.size() >= 1
+        && data.mode.size() <= 32
+        && data.mode in ['reading', 'listening', 'writing-task-1', 'writing-task-2', 'speaking', 'general']
+        && data.wordCount is int
+        && data.wordCount >= 0
+        && data.wordCount <= 5000
+        && data.feedbackPreview is string
+        && data.feedbackPreview.size() >= 1
+        && data.feedbackPreview.size() <= 600
+        && data.createdAt is timestamp;
+    }
+
+    // 3. User Profiles (Owner-only read & write; no list scraping)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isEmailVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && isOwner(userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && isOwner(userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['targetBand', 'scoreL', 'scoreR', 'scoreW', 'scoreS', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['cefrLevel', 'knownVocab', 'updatedAt'])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // 4. Split PII Subcollection (Email strictly isolated to verified owner)
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(docId) && docId == 'info';
+        allow list: if false;
+
+        allow create: if isEmailVerified()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isValidUserPrivateInfo(incoming(), userId)
+          && isOwner(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && getAfter(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if isEmailVerified()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isValidUserPrivateInfo(incoming(), userId)
+          && isOwner(userId)
+          && existing().uid == request.auth.uid
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      // 5. Saved AI Evaluation History (Master Gate + Owner-filtered list)
+      match /evaluations/{evalId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(evalId);
+        allow list: if isSignedIn() && existing().uid == request.auth.uid;
+
+        allow create: if isEmailVerified()
+          && isValidId(userId)
+          && isValidId(evalId)
+          && isValidEvaluationLog(incoming(), userId)
+          && isOwner(userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(evalId)
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+      }
+    }
+  }
+}

@@ -1,0 +1,203 @@
+/**
+ * Security Rules Verification Specification for English Arena
+ * Documents and verifies the 12 "Dirty Dozen" adversarial payloads against firestore.rules.
+ */
+
+export interface SecurityTestCase {
+  id: number;
+  name: string;
+  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
+  path: string;
+  auth: { uid: string; email_verified: boolean } | null;
+  payload?: Record<string, unknown>;
+  expected: 'PERMISSION_DENIED';
+}
+
+export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
+  {
+    id: 1,
+    name: 'Identity Spoof on Create',
+    operation: 'create',
+    path: '/users/userB',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      uid: 'userB',
+      displayName: 'Mallory',
+      targetBand: 7,
+      scoreL: 6.5,
+      scoreR: 6.5,
+      scoreW: 6,
+      scoreS: 6,
+      cefrLevel: 'B2',
+      knownVocab: [],
+      createdAt: 'SERVER_TIME',
+      updatedAt: 'SERVER_TIME',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 2,
+    name: 'UID Field Mismatch',
+    operation: 'create',
+    path: '/users/userA',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      uid: 'userB',
+      displayName: 'Alice',
+      targetBand: 7,
+      scoreL: 6.5,
+      scoreR: 6.5,
+      scoreW: 6,
+      scoreS: 6,
+      cefrLevel: 'B2',
+      knownVocab: [],
+      createdAt: 'SERVER_TIME',
+      updatedAt: 'SERVER_TIME',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 3,
+    name: 'Unverified Email Write',
+    operation: 'create',
+    path: '/users/userA',
+    auth: { uid: 'userA', email_verified: false },
+    payload: {
+      uid: 'userA',
+      displayName: 'Alice',
+      targetBand: 7,
+      scoreL: 6.5,
+      scoreR: 6.5,
+      scoreW: 6,
+      scoreS: 6,
+      cefrLevel: 'B2',
+      knownVocab: [],
+      createdAt: 'SERVER_TIME',
+      updatedAt: 'SERVER_TIME',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 4,
+    name: 'Shadow Field / Privilege Escalation on Create',
+    operation: 'create',
+    path: '/users/userA',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      uid: 'userA',
+      displayName: 'Alice',
+      targetBand: 7,
+      scoreL: 6.5,
+      scoreR: 6.5,
+      scoreW: 6,
+      scoreS: 6,
+      cefrLevel: 'B2',
+      knownVocab: [],
+      plan: 'pro',
+      isAdmin: true,
+      createdAt: 'SERVER_TIME',
+      updatedAt: 'SERVER_TIME',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 5,
+    name: 'Ghost Field on Update',
+    operation: 'update',
+    path: '/users/userA',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      isPro: true,
+      updatedAt: 'SERVER_TIME',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 6,
+    name: 'Client Timestamp Forgery',
+    operation: 'create',
+    path: '/users/userA',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      uid: 'userA',
+      displayName: 'Alice',
+      targetBand: 7,
+      scoreL: 6.5,
+      scoreR: 6.5,
+      scoreW: 6,
+      scoreS: 6,
+      cefrLevel: 'B2',
+      knownVocab: [],
+      createdAt: '2020-01-01T00:00:00Z',
+      updatedAt: '2020-01-01T00:00:00Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 7,
+    name: 'Immutable createdAt Tampering',
+    operation: 'update',
+    path: '/users/userA',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      createdAt: 'SERVER_TIME',
+      updatedAt: 'SERVER_TIME',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 8,
+    name: 'Out-of-Bounds Band Score',
+    operation: 'update',
+    path: '/users/userA',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      scoreW: 15,
+      updatedAt: 'SERVER_TIME',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 9,
+    name: 'Oversized knownVocab Array',
+    operation: 'update',
+    path: '/users/userA',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      knownVocab: Array.from({ length: 51 }, (_, i) => i),
+      updatedAt: 'SERVER_TIME',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 10,
+    name: 'Cross-User PII Read',
+    operation: 'get',
+    path: '/users/userB/private/info',
+    auth: { uid: 'userA', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 11,
+    name: 'Path Variable ID Poisoning',
+    operation: 'create',
+    path: '/users/userA/evaluations/bad$id!with*symbols',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      uid: 'userA',
+      mode: 'writing-task-2',
+      wordCount: 250,
+      feedbackPreview: 'Sample preview',
+      createdAt: 'SERVER_TIME',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 12,
+    name: 'Blanket User List Scrape',
+    operation: 'list',
+    path: '/users',
+    auth: { uid: 'userA', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+];

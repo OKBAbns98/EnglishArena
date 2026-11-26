@@ -1,0 +1,10 @@
+{
+  "name": "English Arena",
+  "description": "Interactive IELTS & English practice suite featuring a live band scoreboard, 6-skill practice room, 25-question CEFR level test, grammar lab, study plan builder, and Gemini AI examiner feedback.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
